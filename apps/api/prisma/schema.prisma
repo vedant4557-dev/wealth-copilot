@@ -1,0 +1,446 @@
+// apps/api/prisma/schema.prisma
+// Wealth Copilot — production schema
+// New models: Goal, Insight, PortfolioScore, WealthSnapshot, FundIntelligence, Conversation
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─── USERS ────────────────────────────────────────────────────
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  email          String    @unique
+  name           String
+  panEncrypted   Bytes?    @map("pan_encrypted")
+  phoneEncrypted Bytes?    @map("phone_encrypted")
+  plan           Plan      @default(FREE)
+  kycStatus      KycStatus @default(PENDING) @map("kyc_status")
+  riskProfile    RiskLevel @default(MODERATE) @map("risk_profile")
+  avatar         String?
+  referralCode   String?   @unique @map("referral_code")
+  referredById   String?   @map("referred_by") @db.Uuid
+  planExpiresAt  DateTime? @map("plan_expires_at")
+  lastLoginAt    DateTime? @map("last_login_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  referredBy      User?             @relation("Referrals", fields: [referredById], references: [id])
+  referrals       User[]            @relation("Referrals")
+  portfolios      Portfolio[]
+  goals           Goal[]
+  conversations   Conversation[]
+  insights        Insight[]
+  wealthSnapshots WealthSnapshot[]
+  subscriptions   Subscription[]
+  auditLogs       AuditLog[]
+  kycDocuments    KycDocument[]
+
+  @@map("users")
+}
+
+enum Plan      { FREE PLUS PRO ELITE }
+enum KycStatus { PENDING SUBMITTED VERIFIED REJECTED }
+enum RiskLevel { CONSERVATIVE MODERATE MODERATELY_HIGH AGGRESSIVE VERY_AGGRESSIVE }
+
+model KycDocument {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  docType      String    @map("doc_type")
+  status       String    @default("pending")
+  verifiedAt   DateTime? @map("verified_at")
+  digilockerId String?   @map("digilocker_id")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@map("kyc_documents")
+}
+
+// ─── FUNDS & NAV ──────────────────────────────────────────────
+model Fund {
+  isin         String    @id
+  amfiCode     Int?      @unique @map("amfi_code")
+  name         String
+  amc          String
+  category     String
+  subCategory  String?   @map("sub_category")
+  benchIndex   String?   @map("bench_index")
+  riskOMeter   String?   @map("risk_o_meter")
+  expenseRatio Decimal?  @map("expense_ratio") @db.Decimal(5, 3)
+  aumCr        Decimal?  @map("aum_cr") @db.Decimal(12, 2)
+  managerName  String?   @map("manager_name")
+  fundType     String    @default("open") @map("fund_type")
+  launchDate   DateTime? @map("launch_date") @db.Date
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  navHistory        NavHistory[]
+  fundHoldings      FundHolding[]
+  portfolioHoldings PortfolioHolding[]
+  corporateActions  CorporateAction[]
+  intelligence      FundIntelligence?
+
+  @@index([category, isActive])
+  @@index([amc])
+  @@map("funds")
+}
+
+model NavHistory {
+  fundIsin  String   @map("fund_isin")
+  navDate   DateTime @map("nav_date") @db.Date
+  nav       Decimal  @db.Decimal(12, 4)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  fund Fund @relation(fields: [fundIsin], references: [isin])
+
+  @@id([fundIsin, navDate])
+  @@index([fundIsin, navDate(sort: Desc)])
+  @@map("nav_history")
+}
+
+model FundHolding {
+  id        BigInt   @id @default(autoincrement())
+  fundIsin  String   @map("fund_isin")
+  asOfDate  DateTime @map("as_of_date") @db.Date
+  stockName String   @map("stock_name")
+  stockIsin String?  @map("stock_isin")
+  sector    String?
+  marketCap String?  @map("market_cap")
+  weightPct Decimal  @map("weight_pct") @db.Decimal(6, 3)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  fund Fund @relation(fields: [fundIsin], references: [isin])
+
+  @@unique([fundIsin, asOfDate, stockIsin])
+  @@index([fundIsin, asOfDate(sort: Desc)])
+  @@index([sector])
+  @@map("fund_holdings")
+}
+
+// ─── FUND INTELLIGENCE (proprietary scores) ───────────────────
+model FundIntelligence {
+  id                  String   @id @default(uuid()) @db.Uuid
+  fundIsin            String   @unique @map("fund_isin")
+  dnaScore            Int?     @map("dna_score")           // 0-100 composite
+  consistencyScore    Int?     @map("consistency_score")   // rolling return consistency
+  costEfficiency      Int?     @map("cost_efficiency")     // expense ratio vs peers
+  managerQuality      Int?     @map("manager_quality")     // manager track record
+  overlapUniqueness   Int?     @map("overlap_uniqueness")  // how distinct vs category
+  riskAdjustedRank    Int?     @map("risk_adjusted_rank")  // rank within category
+  aiNarrative         String?  @map("ai_narrative")        // 200-word AI brief
+  narrativeUpdatedAt  DateTime? @map("narrative_updated_at")
+  computedAt          DateTime @default(now()) @map("computed_at")
+  rawSignals          Json?    @map("raw_signals")          // all 40 input signals
+
+  fund Fund @relation(fields: [fundIsin], references: [isin])
+  @@map("fund_intelligence")
+}
+
+// ─── PORTFOLIO ────────────────────────────────────────────────
+model Portfolio {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  name        String   @default("My Portfolio")
+  isPrimary   Boolean  @default(false) @map("is_primary")
+  casImported Boolean  @default(false) @map("cas_imported")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  holdings          PortfolioHolding[]
+  scores            PortfolioScore[]
+  goalAllocations   GoalAllocation[]
+
+  @@index([userId, isPrimary])
+  @@map("portfolios")
+}
+
+model PortfolioHolding {
+  id             String   @id @default(uuid()) @db.Uuid
+  portfolioId    String   @map("portfolio_id") @db.Uuid
+  fundIsin       String   @map("fund_isin")
+  folioNumber    String?  @map("folio_number")
+  units          Decimal  @db.Decimal(16, 4)
+  avgBuyNav      Decimal? @map("avg_buy_nav") @db.Decimal(12, 4)
+  investedAmount Decimal? @map("invested_amount") @db.Decimal(15, 2)
+  sipAmount      Decimal? @default(0) @map("sip_amount") @db.Decimal(10, 2)
+  sipDay         Int?     @map("sip_day")
+  sipActive      Boolean  @default(true) @map("sip_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  portfolio    Portfolio              @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  fund         Fund                   @relation(fields: [fundIsin], references: [isin])
+  transactions PortfolioTransaction[]
+
+  @@unique([portfolioId, fundIsin, folioNumber])
+  @@index([portfolioId])
+  @@map("portfolio_holdings")
+}
+
+model PortfolioTransaction {
+  id          String   @id @default(uuid()) @db.Uuid
+  holdingId   String   @map("holding_id") @db.Uuid
+  portfolioId String   @map("portfolio_id") @db.Uuid
+  fundIsin    String   @map("fund_isin")
+  txnDate     DateTime @map("txn_date") @db.Date
+  txnType     TxnType  @map("txn_type")
+  units       Decimal? @db.Decimal(16, 4)
+  nav         Decimal? @db.Decimal(12, 4)
+  amount      Decimal? @db.Decimal(15, 2)
+  note        String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  holding PortfolioHolding @relation(fields: [holdingId], references: [id], onDelete: Cascade)
+
+  @@index([holdingId])
+  @@index([portfolioId, txnDate(sort: Desc)])
+  @@index([fundIsin, txnDate(sort: Desc)])
+  @@map("portfolio_transactions")
+}
+
+enum TxnType {
+  PURCHASE SIP REDEMPTION SWITCH_IN SWITCH_OUT
+  DIVIDEND_REINVEST DIVIDEND_PAYOUT BONUS MERGER STP SWP
+}
+
+// ─── PORTFOLIO SCORE (daily, never overwritten) ────────────────
+model PortfolioScore {
+  id              String   @id @default(uuid()) @db.Uuid
+  portfolioId     String   @map("portfolio_id") @db.Uuid
+  computedAt      DateTime @default(now()) @map("computed_at")
+  scoreDate       DateTime @map("score_date") @db.Date
+  healthScore     Int?     @map("health_score")       // 0-100
+  diversityScore  Int?     @map("diversity_score")    // 0-100
+  costScore       Int?     @map("cost_score")         // 0-100 (lower ER = higher)
+  momentumScore   Int?     @map("momentum_score")     // 0-100
+  totalValue      Decimal? @map("total_value") @db.Decimal(15, 2)
+  totalInvested   Decimal? @map("total_invested") @db.Decimal(15, 2)
+  pnl             Decimal? @db.Decimal(15, 2)
+  pnlPct          Decimal? @map("pnl_pct") @db.Decimal(8, 4)
+  xirr            Decimal? @db.Decimal(8, 4)
+  sharpe          Decimal? @db.Decimal(8, 4)
+  sortino         Decimal? @db.Decimal(8, 4)
+  maxDrawdown     Decimal? @map("max_drawdown") @db.Decimal(8, 4)
+  beta            Decimal? @db.Decimal(8, 4)
+  sectorExposure  Json?    @map("sector_exposure")
+  overlapMatrix   Json?    @map("overlap_matrix")
+  fundBreakdown   Json?    @map("fund_breakdown")
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, scoreDate])
+  @@index([portfolioId, scoreDate(sort: Desc)])
+  @@map("portfolio_scores")
+}
+
+// ─── GOALS ────────────────────────────────────────────────────
+model Goal {
+  id                 String     @id @default(uuid()) @db.Uuid
+  userId             String     @map("user_id") @db.Uuid
+  name               String
+  goalType           GoalType   @map("goal_type")
+  targetCorpus       Decimal    @map("target_corpus") @db.Decimal(15, 2)
+  targetDate         DateTime   @map("target_date") @db.Date
+  currentCorpus      Decimal    @default(0) @map("current_corpus") @db.Decimal(15, 2)
+  monthlyContrib     Decimal    @default(0) @map("monthly_contrib") @db.Decimal(10, 2)
+  expectedReturn     Decimal    @default(0.12) @map("expected_return") @db.Decimal(5, 4)
+  riskTolerance      RiskLevel  @default(MODERATE) @map("risk_tolerance")
+  probabilityScore   Int?       @map("probability_score")    // 0-100, updated nightly
+  corpusGap          Decimal?   @map("corpus_gap") @db.Decimal(15, 2)
+  requiredMonthlySip Decimal?   @map("required_monthly_sip") @db.Decimal(10, 2)
+  scenarioResults    Json?      @map("scenario_results")     // monte carlo output
+  aiNarrative        String?    @map("ai_narrative")         // "You're 94% on track..."
+  isActive           Boolean    @default(true) @map("is_active")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  goalAllocations GoalAllocation[]
+
+  @@index([userId, isActive])
+  @@map("goals")
+}
+
+enum GoalType {
+  RETIREMENT EDUCATION HOUSE CAR EMERGENCY VACATION WEALTH CUSTOM
+}
+
+model GoalAllocation {
+  id          String   @id @default(uuid()) @db.Uuid
+  goalId      String   @map("goal_id") @db.Uuid
+  portfolioId String   @map("portfolio_id") @db.Uuid
+  holdingId   String?  @map("holding_id") @db.Uuid
+  allocPct    Decimal  @map("alloc_pct") @db.Decimal(5, 2) // % of holding allocated to goal
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  goal      Goal      @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([goalId, holdingId])
+  @@map("goal_allocations")
+}
+
+// ─── INSIGHTS (intelligence feed) ─────────────────────────────
+model Insight {
+  id               String        @id @default(uuid()) @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  insightType      InsightType   @map("insight_type")
+  severity         Severity      @default(INFO)
+  headline         String                           // one sentence — max 100 chars
+  detail           String?                          // full explanation
+  actionType       String?       @map("action_type") // REBALANCE | INCREASE_SIP | REVIEW | SWITCH
+  actionPayload    Json?         @map("action_payload")
+  affectedIsins    String[]      @map("affected_isins")
+  affectedGoalIds  String[]      @map("affected_goal_ids") @db.Uuid
+  dismissed        Boolean       @default(false)
+  actedOn          Boolean       @default(false) @map("acted_on")
+  expiresAt        DateTime?     @map("expires_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dismissed, createdAt(sort: Desc)])
+  @@index([userId, insightType])
+  @@map("insights")
+}
+
+enum InsightType {
+  OVERLAP GOAL_DRIFT SIP_HEALTH REBALANCE MARKET TAX
+  EXPENSE_RATIO MANAGER_CHANGE CONCENTRATION DRAWDOWN
+  GOAL_ACHIEVED GOAL_AT_RISK UNDERPERFORMANCE
+}
+
+enum Severity { INFO WARNING CRITICAL }
+
+// ─── WEALTH SNAPSHOT (daily, never overwritten) ────────────────
+model WealthSnapshot {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  snapshotDate  DateTime @map("snapshot_date") @db.Date
+  totalInvested Decimal  @map("total_invested") @db.Decimal(15, 2)
+  totalValue    Decimal  @map("total_value") @db.Decimal(15, 2)
+  pnl           Decimal  @db.Decimal(15, 2)
+  pnlPct        Decimal  @map("pnl_pct") @db.Decimal(8, 4)
+  xirr          Decimal? @db.Decimal(8, 4)
+  goalCorpus    Json?    @map("goal_corpus") // { goalId: currentCorpus }
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, snapshotDate])
+  @@index([userId, snapshotDate(sort: Desc)])
+  @@map("wealth_snapshots")
+}
+
+// ─── AI CONVERSATIONS ─────────────────────────────────────────
+model Conversation {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  portfolioId String?  @map("portfolio_id") @db.Uuid
+  title       String?                           // auto-generated from first message
+  messages    Json     @default("[]")           // {role, content, sources?, timestamp}[]
+  mode        String   @default("chat")         // chat | diagnose | goal | tax | research
+  tokenCount  Int      @default(0) @map("token_count")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("conversations")
+}
+
+// ─── RAG KNOWLEDGE BASE ───────────────────────────────────────
+model KnowledgeChunk {
+  id          String   @id @default(uuid()) @db.Uuid
+  sourceType  String   @map("source_type") // SID | SEBI | AMFI | FACTSHEET | TAX | INTERNAL
+  sourceId    String   @map("source_id")   // fund ISIN or doc ID
+  title       String
+  content     String
+  url         String?
+  tags        String[]
+  chunkIndex  Int      @map("chunk_index")
+  // embedding stored as pgvector (added via raw migration)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([sourceType, sourceId])
+  @@index([tags])
+  @@map("knowledge_chunks")
+}
+
+// ─── CORPORATE ACTIONS ────────────────────────────────────────
+model CorporateAction {
+  id         String   @id @default(uuid()) @db.Uuid
+  fundIsin   String   @map("fund_isin")
+  actionType String   @map("action_type")
+  exDate     DateTime @map("ex_date") @db.Date
+  recordDate DateTime? @map("record_date") @db.Date
+  ratio      Decimal? @db.Decimal(10, 4)
+  amount     Decimal? @db.Decimal(10, 4)
+  mergedInto String?  @map("merged_into")
+  notes      String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  fund Fund @relation(fields: [fundIsin], references: [isin])
+  @@map("corporate_actions")
+}
+
+// ─── SUBSCRIPTIONS ────────────────────────────────────────────
+model Subscription {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  razorpaySubId String?   @unique @map("razorpay_sub_id")
+  plan          Plan
+  status        String    @default("created")
+  amountPaise   Int       @map("amount_paise")
+  billingCycle  String    @default("monthly") @map("billing_cycle")
+  startedAt     DateTime? @map("started_at")
+  expiresAt     DateTime? @map("expires_at")
+  cancelledAt   DateTime? @map("cancelled_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+  @@index([userId, status])
+  @@map("subscriptions")
+}
+
+// ─── AUDIT LOG ────────────────────────────────────────────────
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  userId    String?  @map("user_id") @db.Uuid
+  action    String
+  resource  String?
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  status    String   @default("ok")
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([action, createdAt(sort: Desc)])
+  @@map("audit_log")
+}
+
+model IngestionLog {
+  id         BigInt    @id @default(autoincrement())
+  source     String
+  status     String
+  recordsIn  Int       @default(0) @map("records_in")
+  recordsOut Int       @default(0) @map("records_out")
+  errorMsg   String?   @map("error_msg")
+  startedAt  DateTime  @default(now()) @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+  durationMs Int?      @map("duration_ms")
+
+  @@map("ingestion_log")
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@wealth-copilot/ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/rag.ts",
+  "types": "./src/rag.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.15.0",
+    "ioredis":        "^5.4.1",
+    "openai":         "^4.52.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}

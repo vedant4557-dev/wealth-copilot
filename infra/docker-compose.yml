@@ -1,0 +1,142 @@
+version: "3.9"
+
+# Usage:
+#   cp ../.env.example ../.env   (fill in real values)
+#   docker compose -f docker-compose.yml --env-file ../.env up -d --build
+#
+# Services: postgres (pgvector), redis, api, worker, web, cas-parser, ingestion, nginx
+
+services:
+  # ── PostgreSQL with pgvector ─────────────────────────────────
+  postgres:
+    image: ankane/pgvector:latest
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       wealthcopilot
+      POSTGRES_USER:     ${POSTGRES_USER:-wc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:     ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wc}"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+    ports:
+      - "5432:5432"
+
+  # ── Redis ────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test:     ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+    ports:
+      - "6379:6379"
+
+  # ── API server (HTTP + Socket.io) ────────────────────────────
+  api:
+    build:
+      context:    ..
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    env_file: ../.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-wc}:${POSTGRES_PASSWORD}@postgres:5432/wealthcopilot
+      DIRECT_URL:   postgresql://${POSTGRES_USER:-wc}:${POSTGRES_PASSWORD}@postgres:5432/wealthcopilot
+      REDIS_URL:    redis://redis:6379
+      CAS_PARSER_URL: http://cas-parser:8000
+      PORT: 4000
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test:     ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+
+  # ── Worker (BullMQ — nightly monitoring, no HTTP) ────────────
+  worker:
+    build:
+      context:    ..
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    env_file: ../.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-wc}:${POSTGRES_PASSWORD}@postgres:5432/wealthcopilot
+      DIRECT_URL:   postgresql://${POSTGRES_USER:-wc}:${POSTGRES_PASSWORD}@postgres:5432/wealthcopilot
+      REDIS_URL:    redis://redis:6379
+
+  # ── Web (Next.js 15, standalone) ─────────────────────────────
+  web:
+    build:
+      context:    ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+    restart: unless-stopped
+    depends_on: [api]
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+    ports:
+      - "3000:3000"
+
+  # ── CAS Parser (Python FastAPI) ──────────────────────────────
+  cas-parser:
+    build:
+      context:    ../services/cas-parser
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?required}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:     ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+
+  # ── AMFI Ingestion Worker (BullMQ, cron) ─────────────────────
+  ingestion:
+    build:
+      context:    ..
+      dockerfile: services/ingestion/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-wc}:${POSTGRES_PASSWORD}@postgres:5432/wealthcopilot
+      REDIS_URL:    redis://redis:6379
+
+  # ── Nginx reverse proxy ──────────────────────────────────────
+  # Defaults to HTTP-only (nginx.local.conf). For production with TLS,
+  # mount nginx.conf instead and provide certs in ./certs/
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on: [api, web]
+    volumes:
+      - ./nginx.local.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    ports:
+      - "80:80"
+      - "443:443"
+
+volumes:
+  postgres_data:
+  redis_data:

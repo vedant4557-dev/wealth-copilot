@@ -1,0 +1,24 @@
+{
+  "name": "@wealth-copilot/ingestion",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev":   "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.15.0",
+    "bullmq":         "^5.7.0",
+    "cron":           "^3.1.7",
+    "dotenv":         "^16.4.5",
+    "ioredis":        "^5.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "prisma":       "^5.15.0",
+    "tsx":          "^4.15.7",
+    "typescript":   "^5.4.0"
+  }
+}

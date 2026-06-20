@@ -1,0 +1,137 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* ── Neutral palette ── */
+    --background:         0 0% 4%;         /* near-black */
+    --background-subtle:  0 0% 7%;
+    --background-card:    0 0% 9%;
+    --foreground:         0 0% 95%;
+    --foreground-muted:   0 0% 55%;
+    --foreground-subtle:  0 0% 38%;
+
+    /* ── Border ── */
+    --border:             0 0% 13%;
+    --border-subtle:      0 0% 17%;
+
+    /* ── Brand: gold ── */
+    --gold:               43 89% 54%;
+    --gold-muted:         43 50% 32%;
+    --gold-foreground:    43 89% 54%;
+
+    /* ── Semantic ── */
+    --success:            142 69% 42%;
+    --success-muted:      142 30% 14%;
+    --warning:            38 92% 50%;
+    --warning-muted:      38 40% 14%;
+    --destructive:        0 75% 51%;
+    --destructive-muted:  0 40% 14%;
+    --info:               210 85% 55%;
+    --info-muted:         210 40% 14%;
+
+    /* ── Typography ── */
+    --font-sans:   var(--font-inter), system-ui, sans-serif;
+    --font-serif:  var(--font-playfair), Georgia, serif;
+    --font-mono:   "JetBrains Mono", "Fira Code", monospace;
+
+    /* ── Radius ── */
+    --radius:    6px;
+    --radius-sm: 4px;
+    --radius-lg: 10px;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+    box-sizing: border-box;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans);
+    font-feature-settings: "rlig" 1, "calt" 1, "ss01" 1;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar       { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: hsl(var(--border-subtle)); border-radius: 2px; }
+
+  /* Selection */
+  ::selection { background: hsl(var(--gold) / 0.2); color: hsl(var(--foreground)); }
+}
+
+/* ── Utility classes ── */
+@layer components {
+  .card {
+    @apply rounded-lg border border-border bg-card p-4;
+  }
+
+  .card-hover {
+    @apply card transition-colors hover:border-border-subtle hover:bg-card-hover;
+  }
+
+  .label {
+    @apply text-[11px] font-medium uppercase tracking-wider text-muted-foreground;
+  }
+
+  .value-positive { @apply text-success; }
+  .value-negative { @apply text-destructive; }
+
+  /* ── Severity badges ── */
+  .badge-critical {
+    @apply inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5
+           text-[11px] font-medium text-destructive;
+  }
+  .badge-warning {
+    @apply inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5
+           text-[11px] font-medium text-warning;
+  }
+  .badge-info {
+    @apply inline-flex items-center gap-1 rounded-full bg-info/10 px-2 py-0.5
+           text-[11px] font-medium text-info;
+  }
+
+  /* ── Insight card left-border ── */
+  .insight-critical { @apply border-l-2 border-l-destructive bg-destructive/5; }
+  .insight-warning  { @apply border-l-2 border-l-warning bg-warning/5; }
+  .insight-info     { @apply border-l-2 border-l-info bg-info/5; }
+
+  /* ── Number display ── */
+  .num-xl  { @apply font-mono text-3xl font-medium tabular-nums; }
+  .num-lg  { @apply font-mono text-xl font-medium tabular-nums; }
+  .num-md  { @apply font-mono text-base tabular-nums; }
+  .num-sm  { @apply font-mono text-sm tabular-nums text-muted-foreground; }
+}
+
+/* ── Streaming cursor ── */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0; }
+}
+.streaming-cursor::after {
+  content: "▊";
+  animation: blink 0.8s infinite;
+  color: hsl(var(--gold));
+  margin-left: 1px;
+}
+
+/* ── Skeleton shimmer ── */
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position: 200% 0; }
+}
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    hsl(var(--background-card)) 25%,
+    hsl(var(--background-subtle)) 50%,
+    hsl(var(--background-card)) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
