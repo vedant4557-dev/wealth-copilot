@@ -5,6 +5,8 @@ import { authenticate, requirePlan } from "../middleware/auth.js";
 import { sanitizeUserMessage, buildPortfolioContext } from "../middleware/sanitize.js";
 import { prisma } from "../lib/prisma.js";
 import { cache, TTL, cacheKey } from "../lib/redis.js";
+import { redis } from "../lib/redis.js";
+import { retrieveChunks } from "@wealth-copilot/ai";
 
 const router  = Router();
 const claude  = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -122,25 +124,20 @@ router.post(
       }
     }
 
-    // 4. RAG retrieval — semantic search over knowledge base
-    //    (real pgvector query — falls back gracefully if chunks not yet embedded)
+    // 4. RAG retrieval — proper HNSW vector search via retrieveChunks()
+    //    ISSUE 1 FIX: replaced broken inline subquery (caused full table scan)
+    //    with retrieveChunks() which embeds the query first, then uses the
+    //    ::vector typed parameter so Postgres uses the HNSW index.
     try {
-      const chunks = await prisma.$queryRaw<
-        Array<{ title: string; content: string; source_type: string }>
-      >`
-        SELECT title, content, source_type
-        FROM knowledge_chunks
-        ORDER BY embedding <=> (
-          SELECT embedding FROM knowledge_chunks
-          WHERE content ILIKE ${"%" + sanitized.slice(0, 100) + "%"}
-          LIMIT 1
-        )
-        LIMIT 4
-      `;
+      const chunks = await retrieveChunks(
+        sanitized,
+        { limit: 4 },
+        { prisma, redis },
+      );
       ragChunks = chunks.map((c) => ({
         title:      c.title,
         content:    c.content.slice(0, 500),
-        sourceType: c.source_type,
+        sourceType: c.sourceType,
       }));
     } catch {
       // pgvector not yet set up or no matching chunks — continue without RAG

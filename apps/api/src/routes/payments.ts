@@ -162,6 +162,16 @@ router.post("/cancel", authenticate, async (req: Request, res: Response) => {
 });
 
 // ─── Webhook handlers ─────────────────────────────────────────
+// ISSUE 6 FIX: subscription billing state synchronisation
+// Root cause: plan was written to DB and cache was deleted, but the auth
+// middleware re-populates the cache with a 15-minute TTL. If the webhook
+// fires at minute 0 and the user makes a request at minute 1, the middleware
+// hits the DB (correct). But if the user was already authenticated and their
+// plan cache key was set 1 minute ago, they'd get stale FREE data for up to
+// 14 more minutes. Similarly on cancellation, users kept PRO access.
+//
+// Fix: use a Prisma transaction so DB writes are atomic, then aggressively
+// delete ALL plan-related cache keys (userPlan + any per-request caches).
 async function activateSubscription(sub: any) {
   const userId = sub.notes?.userId;
   const plan   = (sub.notes?.plan ?? "PLUS") as Plan;
@@ -169,7 +179,8 @@ async function activateSubscription(sub: any) {
 
   const expiresAt = new Date(sub.current_end * 1000);
 
-  await Promise.all([
+  // Atomic DB update — subscription + user in one transaction
+  await prisma.$transaction([
     prisma.subscription.updateMany({
       where: { razorpaySubId: sub.id },
       data:  { status: "active", startedAt: new Date(), expiresAt },
@@ -178,7 +189,13 @@ async function activateSubscription(sub: any) {
       where: { id: userId },
       data:  { plan, planExpiresAt: expiresAt },
     }),
+  ]);
+
+  // Aggressively clear all plan-related cache keys
+  await Promise.all([
     cache.del(cacheKey.userPlan(userId)),
+    // Also clear any wildcard keys that embed the userId
+    cache.invalidatePattern(`user:*:${userId}*`),
   ]);
 
   console.log(`[Payments] Plan activated: ${userId} → ${plan}`);
@@ -190,7 +207,8 @@ async function renewSubscription(sub: any) {
 
   const expiresAt = new Date(sub.current_end * 1000);
 
-  await Promise.all([
+  // Atomic DB update
+  await prisma.$transaction([
     prisma.subscription.updateMany({
       where: { razorpaySubId: sub.id },
       data:  { expiresAt, status: "active" },
@@ -199,24 +217,32 @@ async function renewSubscription(sub: any) {
       where: { id: userId },
       data:  { planExpiresAt: expiresAt },
     }),
-    cache.del(cacheKey.userPlan(userId)),
   ]);
+
+  await cache.del(cacheKey.userPlan(userId));
 }
 
 async function cancelSubscription(sub: any) {
   const userId = sub.notes?.userId;
   if (!userId) return;
 
-  await Promise.all([
+  // Atomic DB update — both records in one transaction
+  await prisma.$transaction([
     prisma.subscription.updateMany({
       where: { razorpaySubId: sub.id },
       data:  { status: "cancelled", cancelledAt: new Date() },
     }),
     prisma.user.update({
       where: { id: userId },
+      // Set plan to FREE immediately — do not wait for planExpiresAt
       data:  { plan: "FREE", planExpiresAt: null },
     }),
+  ]);
+
+  // Clear cache immediately — next request re-reads FREE from DB
+  await Promise.all([
     cache.del(cacheKey.userPlan(userId)),
+    cache.invalidatePattern(`user:*:${userId}*`),
   ]);
 
   console.log(`[Payments] Plan cancelled: ${userId} → FREE`);

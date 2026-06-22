@@ -43,7 +43,10 @@ export const TTL = {
   INSIGHTS:    60 * 30,      // 30 min
   FUND_SCORES: 60 * 60 * 6,  // 6 h
   AI_RESPONSE: 60 * 30,      // 30 min
-  USER_PLAN:   60 * 15,      // 15 min
+  // ISSUE 6 FIX: reduced from 15 min to 2 min.
+  // Shorter TTL means billing state changes (cancel/upgrade via Razorpay webhook)
+  // propagate within 2 minutes instead of up to 15.
+  USER_PLAN:   60 * 2,       // 2 min
 } as const;
 
 // ─── Cache key builders ───────────────────────────────────────

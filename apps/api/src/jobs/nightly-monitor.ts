@@ -36,7 +36,17 @@ export const monitoringQueue = new Queue(QUEUE_NAME, {
 });
 
 // ─── Enqueue all active users (called by cron at 23:30 IST) ──
+// ISSUE 5 FIX: BullMQ deduplication race condition
+// Root cause: addBulk() assigned no jobId, so if the cron fired twice
+// (restart during cron window, accidental double-trigger, or Railway
+// redeploy) every user got duplicate jobs → duplicate DB writes + AI calls.
+//
+// Fix: jobId = "monitor:{userId}:{YYYY-MM-DD}" — deterministic and unique
+// per user per calendar day. BullMQ deduplicates by jobId within a queue:
+// adding a job whose ID already exists (and is pending/active) is a no-op.
 export async function enqueueNightlyRun(): Promise<void> {
+  const today = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
+
   const users = await prisma.user.findMany({
     where: {
       portfolios: { some: { holdings: { some: {} } } },
@@ -47,13 +57,22 @@ export async function enqueueNightlyRun(): Promise<void> {
   const jobs = users.map((u) => ({
     name: "monitor-user",
     data: { userId: u.id, runAt: new Date().toISOString() },
+    opts: {
+      // Deterministic jobId prevents duplicate scheduling within same day
+      jobId: `monitor:${u.id}:${today}`,
+    },
   }));
 
   await monitoringQueue.addBulk(jobs);
-  console.log(`[NightlyJob] Enqueued ${jobs.length} user monitoring jobs`);
+  console.log(`[NightlyJob] Enqueued ${jobs.length} user monitoring jobs for ${today}`);
 }
 
 // ─── Worker ───────────────────────────────────────────────────
+// ISSUE 2 FIX: reduced concurrency to prevent Prisma connection pool exhaustion.
+// 20 concurrent workers on a 2-CPU container saturates the pool (default size ≈ 5).
+// Set WORKER_CONCURRENCY env var to override (e.g. 10 on a 4-CPU instance).
+const WORKER_CONCURRENCY = Number(process.env.WORKER_CONCURRENCY ?? 5);
+
 export const monitoringWorker = new Worker(
   QUEUE_NAME,
   async (job: Job<{ userId: string }>) => {
@@ -61,8 +80,8 @@ export const monitoringWorker = new Worker(
     await processUser(userId);
   },
   {
-    connection: redis,
-    concurrency: 20, // process 20 users in parallel
+    connection:  redis,
+    concurrency: WORKER_CONCURRENCY,
   }
 );
 
